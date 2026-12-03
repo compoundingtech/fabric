@@ -12,6 +12,7 @@ pub mod ca;
 mod child_ledger;
 pub mod config;
 pub mod control;
+mod crypto;
 pub mod daemon;
 mod dial_queue;
 pub mod doctor;
@@ -51,14 +52,20 @@ pub async fn iroh_spike_round_trip(payload: &[u8]) -> Result<Vec<u8>> {
 }
 
 async fn start_spike_accept_side() -> Result<Router> {
-    let endpoint = Endpoint::bind(presets::N0).await?;
+    let endpoint = Endpoint::builder(presets::N0)
+        .crypto_provider(crypto::provider())
+        .bind()
+        .await?;
     Ok(Router::builder(endpoint)
         .accept(SPIKE_ALPN, SpikeEcho)
         .spawn())
 }
 
 async fn spike_connect_side(addr: EndpointAddr, payload: &[u8]) -> Result<Vec<u8>> {
-    let endpoint = Endpoint::bind(presets::N0).await?;
+    let endpoint = Endpoint::builder(presets::N0)
+        .crypto_provider(crypto::provider())
+        .bind()
+        .await?;
     let conn = endpoint.connect(addr, SPIKE_ALPN).await?;
     let (mut send, mut recv) = conn.open_bi().await?;
 

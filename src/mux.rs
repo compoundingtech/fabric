@@ -2135,6 +2135,166 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn hybrid_and_classical_mux_peers_work_both_ways() -> Result<()> {
+        let mut ring = rustls::crypto::ring::default_provider();
+        ring.kx_groups = vec![rustls::crypto::ring::kx_group::X25519];
+        let ring = Arc::new(ring);
+        for (server_provider, client_provider) in [
+            (ring.clone(), crate::crypto::provider()),
+            (crate::crypto::provider(), ring.clone()),
+        ] {
+            let connections = Arc::new(AtomicUsize::new(0));
+            let server = Endpoint::builder(presets::Minimal)
+                .crypto_provider(server_provider)
+                .clear_ip_transports()
+                .bind_addr("127.0.0.1:0")?
+                .bind()
+                .await?;
+            let addr = EndpointAddr::new(server.id()).with_ip_addr(server.bound_sockets()[0]);
+            let router = Router::builder(server)
+                .accept(
+                    MUX_ALPN,
+                    MuxEcho {
+                        connections: connections.clone(),
+                        headers: Arc::new(Mutex::new(Vec::new())),
+                    },
+                )
+                .spawn();
+            let client = Endpoint::builder(presets::Minimal)
+                .crypto_provider(client_provider)
+                .clear_ip_transports()
+                .bind_addr("127.0.0.1:0")?
+                .bind()
+                .await?;
+            let (opened_tx, _opened_rx) = mpsc::unbounded_channel();
+            let manager = PeerConnections::new(client.id(), opened_tx);
+            tokio::time::timeout(Duration::from_secs(3), async {
+                for message in [b"mixed-1".as_slice(), b"mixed-2".as_slice()] {
+                    let stream = manager
+                        .open_mux_stream(&client, 0, &addr, "echo", StreamActivity::Application)
+                        .await?;
+                    assert_echo(stream, message).await?;
+                }
+                Ok::<_, anyhow::Error>(())
+            })
+            .await
+            .context("mixed-provider mux streams exceeded three seconds")??;
+            assert_eq!(connections.load(Ordering::SeqCst), 1);
+            assert_eq!(manager.peer_count().await, 1);
+            router.shutdown().await?;
+            client.close().await;
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn hybrid_pre_mux_timeout_is_bounded_then_upgrade_converges() -> Result<()> {
+        let server = Endpoint::builder(presets::Minimal)
+            .crypto_provider(crate::crypto::provider())
+            .clear_ip_transports()
+            .bind_addr("127.0.0.1:0")?
+            .bind()
+            .await?;
+        let addr = EndpointAddr::new(server.id()).with_ip_addr(server.bound_sockets()[0]);
+        let connections = Arc::new(AtomicUsize::new(0));
+        let router = Router::builder(server)
+            .accept(
+                LEGACY_ECHO_ALPN,
+                LegacyEcho {
+                    connections: Arc::new(AtomicUsize::new(0)),
+                },
+            )
+            .accept(
+                MUX_ALPN,
+                MuxEcho {
+                    connections: connections.clone(),
+                    headers: Arc::new(Mutex::new(Vec::new())),
+                },
+            )
+            .spawn();
+        router.endpoint().set_alpns(vec![LEGACY_ECHO_ALPN.to_vec()]);
+        let client = Endpoint::builder(presets::Minimal)
+            .crypto_provider(crate::crypto::provider())
+            .clear_ip_transports()
+            .bind_addr("127.0.0.1:0")?
+            .bind()
+            .await?;
+        let (opened_tx, _opened_rx) = mpsc::unbounded_channel();
+        let manager = PeerConnections::new(client.id(), opened_tx);
+        // noq#892 drops the rejection of a hybrid ClientHello: the two-second
+        // probe times out, marking the peer offline, NOT falling back.
+        // Tighten after https://github.com/compoundingtech/fabric/issues/360
+        // ships https://github.com/n0-computer/noq/issues/892's fix.
+        let started = Instant::now();
+        let result = tokio::time::timeout(
+            Duration::from_secs(3),
+            manager.open_mux_stream(
+                &client,
+                0,
+                &addr,
+                str::from_utf8(LEGACY_ECHO_ALPN)?,
+                StreamActivity::Application,
+            ),
+        )
+        .await
+        .context("pre-mux hybrid probe exceeded its two-second deadline plus one-second margin")?;
+        let elapsed = started.elapsed();
+        assert!(elapsed >= Duration::from_secs(2), "{elapsed:?}");
+        assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+        let error = result
+            .err()
+            .context("expected the known pre-mux hybrid timeout")?;
+        assert_eq!(
+            error.downcast_ref::<FabricError>().map(FabricError::code),
+            Some(ErrorCode::Unreachable),
+            "{error:#}"
+        );
+        assert!(error.chain().nth(1).is_none(), "{error:#}");
+        assert!(manager.presence.offline(addr.id));
+        assert!(manager.legacy_fallbacks.lock().await.is_empty());
+        assert_eq!(manager.peer_count().await, 0);
+        let retry = tokio::time::timeout(
+            Duration::from_millis(100),
+            manager.open_mux_stream(
+                &client,
+                0,
+                &addr,
+                str::from_utf8(LEGACY_ECHO_ALPN)?,
+                StreamActivity::Application,
+            ),
+        )
+        .await
+        .context("offline application retry did not fail promptly")?;
+        assert!(is_peer_offline(
+            &retry.err().context("offline retry unexpectedly succeeded")?
+        ));
+        assert_eq!(manager.mux_connect_attempts.load(Ordering::SeqCst), 1);
+
+        // The next due health probe can recover once the peer advertises mux/2.
+        router
+            .endpoint()
+            .set_alpns(vec![MUX_ALPN.to_vec(), LEGACY_ECHO_ALPN.to_vec()]);
+        manager.presence.retry_peer_now(addr.id);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            for activity in [StreamActivity::Probe, StreamActivity::Application] {
+                let stream = manager
+                    .open_mux_stream(&client, 0, &addr, "echo", activity)
+                    .await?;
+                assert_echo(stream, b"upgraded").await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await
+        .context("upgraded hybrid peer did not converge to mux")??;
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
+        assert_eq!(manager.peer_count().await, 1);
+        assert!(!manager.presence.offline(addr.id));
+        router.shutdown().await?;
+        client.close().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn mixed_versions_work_both_ways_then_converge_to_mux() -> Result<()> {
         let mux_connections = Arc::new(AtomicUsize::new(0));
         let legacy_connections = Arc::new(AtomicUsize::new(0));
@@ -2160,7 +2320,13 @@ mod tests {
 
         // The same peer first behaves like an old build with no mux ALPN.
         router.endpoint().set_alpns(vec![LEGACY_ECHO_ALPN.to_vec()]);
-        let new_client = Endpoint::bind(presets::N0).await?;
+        // Classical ClientHellos still receive the ALPN rejection and exercise
+        // legacy fallback. Hybrid pre-mux failure is bounded separately above:
+        // https://github.com/n0-computer/noq/issues/892 (tracked in fabric#360).
+        let new_client = Endpoint::builder(presets::N0)
+            .crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .bind()
+            .await?;
         let (opened_tx, _opened_rx) = mpsc::unbounded_channel();
         let manager = PeerConnections::new(new_client.id(), opened_tx);
         let legacy_protocol = str::from_utf8(LEGACY_ECHO_ALPN)?;

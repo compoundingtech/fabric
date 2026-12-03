@@ -36,6 +36,9 @@
               lockFile = ./Cargo.lock;
             };
 
+            # aws-lc-sys builds its bundled C implementation (including ML-KEM).
+            nativeBuildInputs = [ pkgs.cmake ];
+
             # build.rs stamps FABRIC_BUILD_SHA from git, and the sandbox has no
             # git, so without help the version reads `0.2.33+unknown` and a
             # machine built from Nix cannot be told from any other build of the
@@ -76,6 +79,7 @@
               rustfmt
               clippy
               rust-analyzer
+              cmake
             ];
           };
         }

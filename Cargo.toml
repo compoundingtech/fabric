@@ -24,7 +24,7 @@ anyhow = "1"
 blake3 = "1"
 clap = { version = "4", features = ["derive"] }
 crossterm = "0.29.0"
-iroh = "1.0.2"
+iroh = { version = "1.0.2", default-features = false, features = ["metrics", "fast-apple-datapath", "portmapper", "tls-aws-lc-rs"] }
 libc = "0.2"
 notify = "8"
 netwatch = "0.19.1"
@@ -33,12 +33,12 @@ portable-pty = "0.9.0"
 parking_lot = "0.12"
 rand = "0.10.2"
 serde = { version = "1", features = ["derive"] }
-# `fabric update` downloads and verifies a release artifact. reqwest, rustls and
-# sha2 are already compiled as transitive dependencies of iroh, so naming them
-# here costs no new crates. The feature pin matters: reqwest's defaults would
-# pull aws-lc-rs in alongside the ring provider iroh already uses.
+# Prefer hybrid ML-KEM key exchange for both iroh and release downloads.
+# Keep reqwest's provider explicit, matching the endpoints rather than relying
+# on a process-global default. aws-lc-rs adds a native C/CMake build.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream"] }
-rustls = { version = "0.23", default-features = false, features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum"] }
+rustls-platform-verifier = "0.7"
 sha2 = "0.11"
 # tar and flate2 ARE new. The updater is the recovery path, so it should depend
 # on as few working system tools as it can: `tar -xzf` is one more thing that has
@@ -66,3 +66,6 @@ netdev = { path = "vendor/netdev" }
 tokio = { version = "1", features = ["test-util"] }
 proptest = "1"
 tempfile = "3"
+# Observe the negotiated group on real iroh connections, including ring peers.
+noq = { version = "1.0.1", default-features = false }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
