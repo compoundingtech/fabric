@@ -20,9 +20,13 @@ Deprecated, Fixed or Security.
 
 - Prefer hybrid X25519MLKEM768 key exchange for iroh peer transports and HTTPS
   release downloads, using aws-lc-rs instead of ring for TLS. Classical peers
-  remain compatible. Source builds now require a C toolchain and CMake; the Nix
-  package and development shell provide them. Peer identities and signatures
-  are unchanged.
+  remain compatible when they support `fabric/mux/2`. Peers predating mux/2
+  are marked unreachable after a two-second outbound probe, rather than
+  falling back, due to [noq#892](https://github.com/n0-computer/noq/issues/892);
+  upgrading those peers restores mux connectivity. Follow-up:
+  [#360](https://github.com/compoundingtech/fabric/issues/360). Source builds
+  now require a C toolchain and CMake; the Nix package and development shell
+  provide them. Peer identities and signatures are unchanged.
 
 ## [0.9.4] - 2026-11-03
 
