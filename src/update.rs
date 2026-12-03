@@ -2123,6 +2123,14 @@ fn finish(
 mod tests {
     use super::*;
 
+    #[test]
+    fn updater_client_needs_no_process_default_provider() -> Result<()> {
+        assert!(rustls::crypto::CryptoProvider::get_default().is_none());
+        http_client()?.build()?;
+        assert!(rustls::crypto::CryptoProvider::get_default().is_none());
+        Ok(())
+    }
+
     /// An install that would change no bytes must not restart anything: the
     /// macOS supervisor cannot tell it from an install that never began.
     #[test]
