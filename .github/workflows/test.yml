@@ -48,7 +48,7 @@ jobs:
   # adversarial folder-sync matrix — the watcher-sensitive ones — and not the
   # rest. Widen it when something escapes it, not before.
   macos:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4

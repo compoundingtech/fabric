@@ -17,7 +17,7 @@ jobs:
       matrix:
         include:
           - target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-15
             builder: cargo
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-24.04
