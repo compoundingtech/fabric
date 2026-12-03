@@ -460,15 +460,18 @@ fn check_explicit_build(
 
 use std::path::{Path, PathBuf};
 
-/// reqwest is built here without a process-wide crypto provider, because iroh
-/// supplies one per endpoint instead. `update` makes its own requests, so it has
-/// to install one before the first, and only once per process.
-fn ensure_crypto_provider() {
-    use std::sync::Once;
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    });
+/// Retain reqwest's platform trust store while choosing TLS crypto explicitly.
+fn http_client() -> Result<reqwest::ClientBuilder> {
+    let provider = crate::crypto::provider();
+    let verifier = rustls_platform_verifier::Verifier::new(provider.clone())?;
+    let tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .dangerous()
+        .with_custom_certificate_verifier(std::sync::Arc::new(verifier))
+        .with_no_client_auth();
+    Ok(reqwest::Client::builder()
+        .tls_backend_preconfigured(tls)
+        .user_agent(concat!("fabric/", env!("CARGO_PKG_VERSION"))))
 }
 
 /// Fetch bytes from `https://` or `file:///`.
@@ -487,10 +490,7 @@ pub async fn fetch(url: &str) -> Result<Vec<u8>> {
     if !url.starts_with("https://") {
         bail!("refusing {url}: only https:// and file:/// are accepted");
     }
-    ensure_crypto_provider();
-    let response = reqwest::Client::builder()
-        // GitHub rejects requests with no user agent.
-        .user_agent(concat!("fabric/", env!("CARGO_PKG_VERSION")))
+    let response = http_client()?
         .build()?
         .get(url)
         .send()
@@ -553,9 +553,7 @@ fn describe_failure(
 /// redirects rather than from the metered API.
 pub async fn latest_tag() -> Result<String> {
     let url = latest_release_url();
-    ensure_crypto_provider();
-    let response = reqwest::Client::builder()
-        .user_agent(concat!("fabric/", env!("CARGO_PKG_VERSION")))
+    let response = http_client()?
         // The answer IS the redirect. Following it would fetch a page and lose
         // the one header that carries the tag.
         .redirect(reqwest::redirect::Policy::none())
@@ -2124,6 +2122,14 @@ fn finish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn updater_client_needs_no_process_default_provider() -> Result<()> {
+        assert!(rustls::crypto::CryptoProvider::get_default().is_none());
+        http_client()?.build()?;
+        assert!(rustls::crypto::CryptoProvider::get_default().is_none());
+        Ok(())
+    }
 
     /// An install that would change no bytes must not restart anything: the
     /// macOS supervisor cannot tell it from an install that never began.

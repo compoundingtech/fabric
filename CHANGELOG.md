@@ -16,6 +16,14 @@ Deprecated, Fixed or Security.
 
 ## [Unreleased]
 
+### Security
+
+- Prefer hybrid X25519MLKEM768 key exchange for iroh peer transports and HTTPS
+  release downloads, using aws-lc-rs instead of ring for TLS. Classical peers
+  remain compatible. Source builds now require a C toolchain and CMake; the Nix
+  package and development shell provide them. Peer identities and signatures
+  are unchanged.
+
 ## [0.9.4] - 2026-11-03
 
 ### Fixed

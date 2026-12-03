@@ -945,6 +945,7 @@ async fn build_daemon_endpoint(
 ) -> Result<Endpoint> {
     let secret_key = load_or_create_identity(home)?;
     let endpoint = Endpoint::builder(presets::N0)
+        .crypto_provider(crate::crypto::provider())
         .secret_key(secret_key)
         .alpns(accepted_alpns(services, exposures, pairing_gate.is_some()))
         .hooks(AllowListHook {
