@@ -2225,6 +2225,7 @@ mod tests {
         // probe times out, marking the peer offline, NOT falling back.
         // Tighten after https://github.com/compoundingtech/fabric/issues/360
         // ships https://github.com/n0-computer/noq/issues/892's fix.
+        let started = Instant::now();
         let result = tokio::time::timeout(
             Duration::from_secs(3),
             manager.open_mux_stream(
@@ -2237,10 +2238,18 @@ mod tests {
         )
         .await
         .context("pre-mux hybrid probe exceeded its two-second deadline plus one-second margin")?;
+        let elapsed = started.elapsed();
+        assert!(elapsed >= Duration::from_secs(2), "{elapsed:?}");
+        assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
         let error = result
             .err()
             .context("expected the known pre-mux hybrid timeout")?;
-        assert!(is_peer_offline(&error), "{error:#}");
+        assert_eq!(
+            error.downcast_ref::<FabricError>().map(FabricError::code),
+            Some(ErrorCode::Unreachable),
+            "{error:#}"
+        );
+        assert!(error.chain().nth(1).is_none(), "{error:#}");
         assert!(manager.presence.offline(addr.id));
         assert!(manager.legacy_fallbacks.lock().await.is_empty());
         assert_eq!(manager.peer_count().await, 0);
