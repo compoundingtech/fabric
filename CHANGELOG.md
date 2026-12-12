@@ -16,6 +16,12 @@ Deprecated, Fixed or Security.
 
 ## [Unreleased]
 
+## [0.9.5] - 2026-12-12
+
+### Security
+
+- Update the locked WebPKI verifier and root packages, and Tokio.
+
 ## [0.9.4] - 2026-11-03
 
 ### Fixed
