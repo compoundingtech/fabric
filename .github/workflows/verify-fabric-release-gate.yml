@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 6be4abdad419c7185a6f401aba10214e733b3ca6
+          ref: fb860c5e58d00d221691b2300911d450b61659dc
           persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
@@ -24,5 +24,5 @@ jobs:
         env:
           FABRIC_GATE_LOG_DIR: ${{ runner.temp }}/fabric-release-gate
         run: |
-          test "$(git rev-parse HEAD)" = '6be4abdad419c7185a6f401aba10214e733b3ca6'
+          test "$(git rev-parse HEAD)" = 'fb860c5e58d00d221691b2300911d450b61659dc'
           bin/release-gate-linux
