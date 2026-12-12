@@ -3,43 +3,57 @@
 //! companion.
 //!
 //! The binary belongs to the core package, so `CARGO_BIN_EXE_fabric` is not
-//! set for this crate's tests; build it on first use with the same cargo and
-//! target directory this test run uses, and find it beside the test binary's
-//! own directory.
+//! set for this crate's tests. Build it on first use and ask Cargo where it
+//! wrote the executable. The test runner may execute from a separate build
+//! directory.
 
 #![allow(dead_code)]
 
-use std::{
-    path::PathBuf,
-    process::Command,
-    sync::OnceLock,
-};
+use std::{path::Path, process::Command, sync::OnceLock};
 
 pub fn fabric_bin() -> &'static str {
     static PATH: OnceLock<String> = OnceLock::new();
     PATH.get_or_init(|| {
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-        let status = Command::new(cargo)
-            .args(["build", "-p", "fabric", "--bin", "fabric"])
-            .status()
+        let output = Command::new(cargo)
+            .args([
+                "build",
+                "--locked",
+                "-p",
+                "fabric",
+                "--bin",
+                "fabric",
+                "--message-format=json",
+            ])
+            .output()
             .expect("cargo builds the fabric binary");
-        assert!(status.success(), "building the fabric binary failed");
-        let exe = std::env::current_exe().expect("the test binary has a path");
-        // <target>/<profile>/deps/<test>-<hash> -> <target>/<profile>/fabric
-        let profile_dir = exe
-            .parent()
-            .and_then(|deps| deps.parent())
-            .expect("the test binary lives under a profile directory");
-        let path: PathBuf = profile_dir.join("fabric");
-        assert!(path.exists(), "no fabric binary at {}", path.display());
-        path.display().to_string()
+        let messages = String::from_utf8(output.stdout).expect("Cargo output is UTF-8");
+        assert!(
+            output.status.success(),
+            "building the fabric binary failed:\n{}\n{messages}",
+            String::from_utf8_lossy(&output.stderr),
+        );
+        let path = messages
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|message| {
+                message["reason"] == "compiler-artifact"
+                    && message["target"]["name"] == "fabric"
+                    && message["executable"].is_string()
+            })
+            .and_then(|message| message["executable"].as_str().map(str::to_owned))
+            .expect("Cargo reports the fabric executable");
+        assert!(Path::new(&path).is_file(), "no fabric binary at {path}");
+        path
     })
 }
 
 /// A deployed fabric binary from before the process boundary, for the mixed
 /// matrix: `FABRIC_OLD_BIN` names it. `None` skips those cases loudly.
 pub fn old_fabric_bin() -> Option<String> {
-    std::env::var("FABRIC_OLD_BIN").ok().filter(|path| !path.is_empty())
+    std::env::var("FABRIC_OLD_BIN")
+        .ok()
+        .filter(|path| !path.is_empty())
 }
 
 /// A daemon and its companion, started together in one process.
@@ -63,7 +77,8 @@ impl HostedNode {
         home: fabric_config::FabricHome,
         options: fabric::daemon::DaemonOptions,
     ) -> anyhow::Result<Self> {
-        let node = fabric::daemon::FabricNode::start_with_daemon_options(home.clone(), options).await?;
+        let node =
+            fabric::daemon::FabricNode::start_with_daemon_options(home.clone(), options).await?;
         let handle = fabric_sync::companion::start(home).await?;
         handle
             .wait_until_active(std::time::Duration::from_secs(30))
